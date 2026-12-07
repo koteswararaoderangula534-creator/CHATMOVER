@@ -1,0 +1,13 @@
+.venv/
+.env
+.git/
+__pycache__/
+*.pyc
+*.pyo
+models/
+data/
+tests/
+firmware/
+simulator/
+docs/
+.pytest_cache/

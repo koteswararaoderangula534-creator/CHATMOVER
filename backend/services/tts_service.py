@@ -7,14 +7,33 @@ segments, prefetches upcoming segments while speaking, and plays via pygame.mixe
 """
 
 import asyncio
+import io
 from pathlib import Path
 import re
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
+from typing import Any
 
 import edge_tts
-import pygame
+try:
+    import pygame
+except Exception:  # pragma: no cover - cloud environments without pygame-ce/SDL
+    pygame = SimpleNamespace(
+        mixer=SimpleNamespace(
+            get_init=lambda: False,
+            init=lambda: None,
+            quit=lambda: None,
+            music=SimpleNamespace(
+                load=lambda *_a, **_kw: None,
+                play=lambda *_a, **_kw: None,
+                get_busy=lambda: False,
+                stop=lambda: None,
+                unload=lambda: None,
+            ),
+        )
+    )
 
 from backend.config.settings import settings
 from backend.utils.logger import get_logger
@@ -422,6 +441,85 @@ async def _synthesize_segment_with_fallback(
         )
         path = await _synthesize_segment_mp3(segment_text, settings.tts_voice_en)
         return path, settings.tts_voice_en, True
+
+
+async def _synthesize_bytes_mp3(text: str, voice: str) -> bytes:
+    """Synthesize text directly to in-memory MP3 bytes via edge-tts."""
+    communicate = edge_tts.Communicate(text=text, voice=voice)
+    buf = io.BytesIO()
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio" and chunk.get("data"):
+            buf.write(chunk["data"])
+    audio_bytes = buf.getvalue()
+    if not audio_bytes:
+        raise RuntimeError("edge-tts returned empty audio stream.")
+    return audio_bytes
+
+
+async def synthesize_speech_bytes(
+    text: str,
+    voice: str | None = None,
+    language: str | None = None,
+) -> dict[str, Any]:
+    """Generate MP3 speech bytes in memory for browser playback in cloud/web mode."""
+    clean_text = " ".join((text or "").split()).strip()
+    selected_voice, detected_lang, fallback_used = await _resolve_voice_async(
+        clean_text,
+        explicit_voice=voice,
+        language=language,
+    )
+
+    if not clean_text:
+        return {
+            "success": False,
+            "audio_bytes": b"",
+            "media_type": "audio/mpeg",
+            "voice": selected_voice,
+            "language": detected_lang,
+            "fallback_used": fallback_used,
+            "message": "Text cannot be empty or whitespace-only.",
+        }
+
+    started = time.perf_counter()
+    try:
+        try:
+            audio_bytes = await _synthesize_bytes_mp3(clean_text, selected_voice)
+            actual_voice = selected_voice
+        except Exception as exc:
+            if selected_voice == settings.tts_voice_en:
+                raise
+            logger.warning(
+                "Cloud TTS preferred voice '%s' failed (%s); falling back to '%s'.",
+                selected_voice,
+                type(exc).__name__,
+                settings.tts_voice_en,
+            )
+            audio_bytes = await _synthesize_bytes_mp3(clean_text, settings.tts_voice_en)
+            actual_voice = settings.tts_voice_en
+            fallback_used = True
+
+        tts_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        return {
+            "success": True,
+            "audio_bytes": audio_bytes,
+            "media_type": "audio/mpeg",
+            "voice": actual_voice,
+            "language": detected_lang,
+            "fallback_used": fallback_used,
+            "tts_ms": tts_ms,
+            "message": "Audio synthesized successfully.",
+        }
+    except Exception as exc:
+        logger.error("Cloud TTS synthesis failed (%s: %s)", type(exc).__name__, exc)
+        return {
+            "success": False,
+            "audio_bytes": b"",
+            "media_type": "audio/mpeg",
+            "voice": selected_voice,
+            "language": detected_lang,
+            "fallback_used": fallback_used,
+            "message": f"Text-to-speech failed ({type(exc).__name__}): {exc}",
+        }
 
 
 async def speak_text(

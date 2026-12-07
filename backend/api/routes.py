@@ -1,8 +1,11 @@
 """HTTP routes for health checks, live status, chat, voice control, wake word, and memory management."""
 
+import base64
+import binascii
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from backend.config.settings import settings
@@ -15,6 +18,7 @@ from backend.core.orchestrator import (
     handle_text_message,
     is_chat_tts_active,
     is_voice_session_active,
+    is_voice_stop_command,
     is_wake_word_active,
     list_long_term_memories,
     remove_long_term_memory,
@@ -26,8 +30,12 @@ from backend.core.orchestrator import (
     stop_wake_word_listener,
 )
 from backend.core.state import get_state
+from backend.services.stt_service import transcribe_audio_bytes
+from backend.services.tts_service import synthesize_speech_bytes
 from backend.services.wake_word_service import is_wake_word_available
 from backend.utils.logger import get_logger
+
+_MAX_STT_AUDIO_BYTES: int = 4 * 1024 * 1024  # 4 MB decoded ceiling under Vercel's 4.5 MB request limit
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -37,6 +45,7 @@ class StatusResponse(BaseModel):
     """Structured JSON output returned by GET /status."""
 
     state: str
+    cloud_mode: bool = False
     voice_active: bool
     chat_tts_active: bool
     wake_word_active: bool
@@ -49,11 +58,30 @@ class StatusResponse(BaseModel):
 class ChatRequest(BaseModel):
     """Expected JSON input body for POST /chat."""
 
-    message: str = Field(..., description="The user's text message to the robot.")
+    message: str = Field(..., description="The user's message to the robot.")
     speak: bool = Field(
         default=True,
         description="Whether to automatically speak the generated reply aloud via TTS.",
     )
+    source: str = Field(
+        default="text",
+        description="Message origin ('text' or 'voice').",
+    )
+
+
+class TTSRequest(BaseModel):
+    """Expected JSON input body for POST /tts (browser audio synthesis)."""
+
+    text: str = Field(..., description="Reply text to synthesize as MP3 speech.")
+    language: str | None = Field(default=None, description="Optional BCP-47/ISO language hint.")
+    voice: str | None = Field(default=None, description="Optional explicit edge-tts voice name.")
+
+
+class STTRequest(BaseModel):
+    """Expected JSON input body for POST /stt (browser microphone audio upload)."""
+
+    audio_base64: str = Field(..., description="Base64-encoded audio captured in the browser.")
+    mime_type: str = Field(default="audio/webm", description="MIME type of the recorded audio.")
 
 
 class ChatResponse(BaseModel):
@@ -108,9 +136,10 @@ def health_check() -> dict[str, str]:
 
 @router.get("/status", response_model=StatusResponse)
 def robot_status(after_id: int = Query(default=0, ge=0)) -> StatusResponse:
-    """Return robot state, voice/wake-word monitoring flags, and new voice events."""
+    """Return robot state, cloud-mode flag, voice/wake-word flags, and new voice events."""
     return StatusResponse(
         state=get_state().value,
+        cloud_mode=settings.cloud_mode,
         voice_active=is_voice_session_active(),
         chat_tts_active=is_chat_tts_active(),
         wake_word_active=is_wake_word_active(),
@@ -123,15 +152,17 @@ def robot_status(after_id: int = Query(default=0, ge=0)) -> StatusResponse:
 
 @router.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest) -> ChatResponse:
-    """Send a text message to ChatMover and return its reply, mood, and action."""
+    """Send a message to ChatMover and return its reply, mood, and action."""
     user_message = request.message.strip()
     if not user_message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
+    clean_source = "voice" if (request.source or "").strip().lower() == "voice" else "text"
+
     try:
         result = await handle_text_message(
             user_message,
-            source="text",
+            source=clean_source,
             auto_speak=request.speak,
         )
         return ChatResponse(**result)
@@ -145,9 +176,74 @@ async def chat(request: ChatRequest) -> ChatResponse:
         ) from exc
 
 
+@router.post("/tts")
+async def synthesize_tts(request: TTSRequest) -> Response:
+    """Synthesize MP3 speech bytes for browser playback in cloud/web mode."""
+    clean_text = request.text.strip()
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="Text cannot be empty.")
+
+    result = await synthesize_speech_bytes(
+        text=clean_text,
+        voice=request.voice,
+        language=request.language,
+    )
+    if not result.get("success") or not result.get("audio_bytes"):
+        raise HTTPException(
+            status_code=502,
+            detail=str(result.get("message") or "Text-to-speech synthesis failed."),
+        )
+
+    return Response(
+        content=bytes(result["audio_bytes"]),
+        media_type=str(result.get("media_type") or "audio/mpeg"),
+        headers={
+            "Cache-Control": "no-store",
+            "X-TTS-Voice": str(result.get("voice") or ""),
+            "X-TTS-Language": str(result.get("language") or ""),
+        },
+    )
+
+
+@router.post("/stt")
+async def transcribe_browser_audio(request: STTRequest) -> dict[str, Any]:
+    """Transcribe browser-recorded microphone audio via Gemini STT."""
+    raw_b64 = (request.audio_base64 or "").strip()
+    if "," in raw_b64 and raw_b64.lower().startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    if not raw_b64:
+        raise HTTPException(status_code=400, detail="Audio payload cannot be empty.")
+
+    try:
+        audio_bytes = base64.b64decode(raw_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid base64 audio payload.") from exc
+
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Audio payload cannot be empty.")
+    if len(audio_bytes) > _MAX_STT_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Audio recording exceeds maximum allowed size.")
+
+    result = await transcribe_audio_bytes(audio_bytes, mime_type=request.mime_type)
+    transcription = str(result.get("transcription") or "").strip()
+    return {
+        "success": bool(result.get("success")),
+        "transcription": transcription,
+        "is_stop_command": is_voice_stop_command(transcription) if transcription else False,
+        "message": str(result.get("message") or ""),
+    }
+
+
 @router.post("/voice/start", response_model=VoiceSessionResponse)
 async def voice_start() -> VoiceSessionResponse:
-    """Start a continuous hands-free voice conversation session."""
+    """Start a continuous hands-free voice conversation session (local mode)."""
+    if settings.cloud_mode:
+        return VoiceSessionResponse(
+            active=False,
+            state=get_state().value,
+            message="Cloud mode uses browser microphone capture.",
+            latest_event_id=get_latest_event_id(),
+        )
     try:
         result = await start_voice_session()
         return VoiceSessionResponse(**result)
@@ -162,6 +258,13 @@ async def voice_start() -> VoiceSessionResponse:
 @router.post("/voice/stop", response_model=VoiceSessionResponse)
 async def voice_stop() -> VoiceSessionResponse:
     """Stop the active continuous voice session and return to standby wake-word detection."""
+    if settings.cloud_mode:
+        return VoiceSessionResponse(
+            active=False,
+            state=get_state().value,
+            message="Cloud voice session stopped.",
+            latest_event_id=get_latest_event_id(),
+        )
     try:
         result = await stop_voice_session(return_to_standby=True)
         return VoiceSessionResponse(**result)
@@ -176,6 +279,8 @@ async def voice_stop() -> VoiceSessionResponse:
 @router.post("/tts/stop")
 async def tts_stop() -> dict[str, Any]:
     """Immediately stop active chat TTS playback and restore standby/idle state."""
+    if settings.cloud_mode:
+        return {"active": False, "state": get_state().value, "message": "Speech stopped."}
     try:
         return await stop_chat_tts(return_to_standby=True)
     except Exception as exc:

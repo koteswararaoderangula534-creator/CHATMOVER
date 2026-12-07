@@ -11,22 +11,32 @@ from pathlib import Path
 import re
 import threading
 
-import sounddevice as sd
-from vosk import KaldiRecognizer, Model, SetLogLevel
+from typing import Any
+
+try:
+    import sounddevice as sd
+except Exception:  # pragma: no cover - cloud environments without PortAudio
+    sd = None  # type: ignore[assignment]
+
+try:
+    from vosk import KaldiRecognizer, Model, SetLogLevel
+    # Silence verbose Kaldi/Vosk C++ logs on stdout.
+    SetLogLevel(-1)
+except Exception:  # pragma: no cover - cloud environments without Vosk
+    KaldiRecognizer = None  # type: ignore[assignment]
+    Model = None  # type: ignore[assignment]
+    SetLogLevel = None  # type: ignore[assignment]
 
 from backend.config.settings import settings
 from backend.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# Silence verbose Kaldi/Vosk C++ logs on stdout.
-SetLogLevel(-1)
-
 SAMPLE_RATE: int = 16000
 CHANNELS: int = 1
 BLOCK_FRAMES: int = 1600  # 100 ms per chunk for low CPU usage and quick stop response
 
-_cached_model: Model | None = None
+_cached_model: Any = None
 _cached_model_path: str | None = None
 _model_lock = threading.Lock()
 
@@ -45,14 +55,19 @@ def _build_vosk_grammar_phrase(wake_phrase: str | None = None) -> str:
 
 
 def is_wake_word_available() -> bool:
-    """Return True if the offline Vosk model directory exists on disk."""
+    """Return True if local hardware audio, Vosk, and the offline model exist on disk."""
+    if settings.cloud_mode or sd is None or Model is None or KaldiRecognizer is None:
+        return False
     model_dir = Path(settings.vosk_model_path)
     return model_dir.is_dir() and any(model_dir.iterdir())
 
 
-def _get_vosk_model() -> Model:
+def _get_vosk_model() -> Any:
     """Load and cache the local Vosk acoustic model safely."""
     global _cached_model, _cached_model_path
+
+    if Model is None:
+        raise RuntimeError("Vosk is not installed in this environment.")
 
     target_path = str(Path(settings.vosk_model_path))
     with _model_lock:
@@ -142,10 +157,10 @@ async def wait_for_wake_word(stop_event: threading.Event) -> dict[str, str | boo
             "cancelled": stop_event.is_set() and not detected,
             "message": message,
         }
-    except sd.PortAudioError as exc:
-        logger.error("Wake-word microphone error (%s)", type(exc).__name__)
-        return {"detected": False, "cancelled": False, "message": f"Microphone error: {exc}"}
     except Exception as exc:
+        if sd is not None and isinstance(exc, getattr(sd, "PortAudioError", ())):
+            logger.error("Wake-word microphone error (%s)", type(exc).__name__)
+            return {"detected": False, "cancelled": False, "message": f"Microphone error: {exc}"}
         logger.error("Wake-word listener failed (%s)", type(exc).__name__)
         return {
             "detected": False,

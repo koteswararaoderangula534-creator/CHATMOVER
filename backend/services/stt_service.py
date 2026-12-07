@@ -18,7 +18,10 @@ import wave
 
 from google import genai
 from google.genai import types
-import sounddevice as sd
+try:
+    import sounddevice as sd
+except Exception:  # pragma: no cover - cloud environments without PortAudio
+    sd = None  # type: ignore[assignment]
 
 from backend.config.settings import settings
 from backend.utils.logger import get_logger
@@ -201,11 +204,11 @@ def _get_stt_client() -> genai.Client:
         return _cached_stt_client
 
 
-def _transcribe_wav_file(temp_path: str) -> str:
-    """Read WAV bytes and send them to Gemini for transcription."""
-    wav_bytes = Path(temp_path).read_bytes()
+def _transcribe_audio_bytes_sync(audio_bytes: bytes, mime_type: str = "audio/wav") -> str:
+    """Send raw audio bytes to Gemini for multilingual speech transcription."""
     client = _get_stt_client()
-    audio_part = types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav")
+    clean_mime = (mime_type or "audio/webm").split(";")[0].strip().lower() or "audio/webm"
+    audio_part = types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime)
 
     response = client.models.generate_content(
         model=settings.gemini_model,
@@ -213,6 +216,61 @@ def _transcribe_wav_file(temp_path: str) -> str:
         config=types.GenerateContentConfig(temperature=0.0),
     )
     return (getattr(response, "text", None) or "").strip()
+
+
+def _transcribe_wav_file(temp_path: str) -> str:
+    """Read WAV bytes and send them to Gemini for transcription."""
+    wav_bytes = Path(temp_path).read_bytes()
+    return _transcribe_audio_bytes_sync(wav_bytes, mime_type="audio/wav")
+
+
+async def transcribe_audio_bytes(
+    audio_bytes: bytes,
+    mime_type: str = "audio/webm",
+) -> dict[str, Any]:
+    """Transcribe browser-recorded audio bytes using Gemini STT."""
+    import time
+
+    if not audio_bytes:
+        return {
+            "success": False,
+            "transcription": "",
+            "message": "No audio data received.",
+        }
+
+    if not settings.gemini_api_key.strip():
+        logger.error("Gemini API key is missing in settings.")
+        return {
+            "success": False,
+            "transcription": "",
+            "message": "Gemini API key is not configured.",
+        }
+
+    started = time.perf_counter()
+    try:
+        transcription = await asyncio.to_thread(_transcribe_audio_bytes_sync, audio_bytes, mime_type)
+        stt_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        logger.info("Gemini browser STT completed in %.1f ms", stt_ms)
+        if not transcription:
+            return {
+                "success": False,
+                "transcription": "",
+                "message": "No clear speech was detected in the recording.",
+                "stt_ms": stt_ms,
+            }
+        return {
+            "success": True,
+            "transcription": transcription,
+            "message": "Audio transcribed successfully.",
+            "stt_ms": stt_ms,
+        }
+    except Exception as exc:
+        logger.error("Browser STT failed (%s)", _sanitize_error(exc))
+        return {
+            "success": False,
+            "transcription": "",
+            "message": f"Speech-to-text failed ({type(exc).__name__}).",
+        }
 
 
 def _remove_temp_file(temp_path: str | None) -> None:
@@ -246,6 +304,14 @@ async def listen_for_utterance(
             "cancelled": False,
             "transcription": "",
             "message": "Gemini API key is not configured.",
+        }
+
+    if settings.cloud_mode or sd is None:
+        return {
+            "success": False,
+            "cancelled": False,
+            "transcription": "",
+            "message": "Server microphone capture is unavailable in cloud mode; use browser mic.",
         }
 
     temp_path: str | None = None
@@ -307,15 +373,15 @@ async def listen_for_utterance(
             "message": "Audio transcribed successfully.",
             "stt_ms": stt_ms,
         }
-    except sd.PortAudioError as exc:
-        logger.error("Microphone error (%s)", _sanitize_error(exc))
-        return {
-            "success": False,
-            "cancelled": False,
-            "transcription": "",
-            "message": f"Microphone error: {exc}",
-        }
     except Exception as exc:
+        if sd is not None and isinstance(exc, getattr(sd, "PortAudioError", ())):
+            logger.error("Microphone error (%s)", _sanitize_error(exc))
+            return {
+                "success": False,
+                "cancelled": False,
+                "transcription": "",
+                "message": f"Microphone error: {exc}",
+            }
         logger.error("Speech-to-text failed (%s)", _sanitize_error(exc))
         return {
             "success": False,

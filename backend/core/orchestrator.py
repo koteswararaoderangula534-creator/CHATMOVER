@@ -15,6 +15,7 @@ from typing import Any
 import uuid
 
 from backend.config.personality import DEFAULT_ACTION, DEFAULT_MOOD
+from backend.config.settings import settings
 from backend.core.state import RobotState, get_state, set_state
 from backend.services.llm_service import FALLBACK_REPLIES, generate_reply_with_memory
 from backend.services.memory_service import (
@@ -572,21 +573,36 @@ async def handle_text_message(
             async with _history_lock:
                 _conversation_history.append((cleaned_message, reply_text))
 
-            # Queue SQLite persistence in the background so HTTP /chat returns immediately.
-            _queue_background_persistence(
-                cleaned_message,
-                reply_text,
-                mood_text,
-                action_text,
-                source,
-                session_id,
-                llm_updates,
-                language=reply_lang,
-            )
+            if settings.cloud_mode:
+                # In serverless/cloud mode, persist synchronously before the response finishes;
+                # browser audio playback handles TTS via POST /tts.
+                await asyncio.to_thread(
+                    _persist_turn_and_memories_sync,
+                    cleaned_message,
+                    reply_text,
+                    mood_text,
+                    action_text,
+                    source,
+                    session_id,
+                    llm_updates,
+                    language=reply_lang,
+                )
+            else:
+                # Queue SQLite persistence in the background so HTTP /chat returns immediately.
+                _queue_background_persistence(
+                    cleaned_message,
+                    reply_text,
+                    mood_text,
+                    action_text,
+                    source,
+                    session_id,
+                    llm_updates,
+                    language=reply_lang,
+                )
 
-            # Speak text-chat replies asynchronously without delaying the chat response.
-            if auto_speak and source == "text":
-                await schedule_chat_tts(reply_text, language=reply_lang)
+                # Speak text-chat replies asynchronously without delaying the chat response.
+                if auto_speak and source == "text":
+                    await schedule_chat_tts(reply_text, language=reply_lang)
 
         total_ms = round((time.perf_counter() - total_started) * 1000.0, 1)
         logger.info(
@@ -684,6 +700,14 @@ async def _wake_word_loop(wake_id: int, stop_event: threading.Event) -> None:
 async def start_wake_word_listener() -> dict[str, Any]:
     """Start offline standby wake-word monitoring if no voice session is active."""
     global _wake_word_task, _wake_word_stop_event, _wake_word_active, _wake_word_id
+
+    if settings.cloud_mode:
+        set_state(RobotState.IDLE)
+        return {
+            "active": False,
+            "state": get_state().value,
+            "message": "Wake-word standby uses local microphone mode only; click Start Conversation in the browser.",
+        }
 
     async with _session_lock:
         if _voice_session_active:

@@ -24,7 +24,7 @@ from backend.config import personality
 from backend.config.settings import settings
 from backend.core import orchestrator
 from backend.core.state import RobotState, get_state, set_state
-from backend.services import llm_service, memory_service, tts_service, wake_word_service
+from backend.services import llm_service, memory_service, stt_service, tts_service, wake_word_service
 
 
 class LongTermMemoryAndIntegrationTests(unittest.TestCase):
@@ -1091,6 +1091,89 @@ class LongTermMemoryAndIntegrationTests(unittest.TestCase):
             "en-IN-NeerjaNeural",
         ):
             self.assertIn(expected, used_voices)
+
+    def test_20_vercel_cloud_mode_tts_stt_and_sync_persistence(self) -> None:
+        """TEST 20: Verify cloud-mode /status, /tts MP3 bytes, /stt transcription, and sync DB write."""
+        import base64
+        from dataclasses import replace
+        from api.index import app as vercel_app
+
+        self.assertEqual(vercel_app.title, settings.app_name)
+        cloud_settings = replace(settings, cloud_mode=True)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "test20_cloud.db"
+
+            async def run_flow() -> None:
+                async def fake_cloud_mp3(text: str, voice: str) -> bytes:
+                    return f"ID3-MP3:{voice}:{text}".encode("utf-8")
+
+                with (
+                    patch.object(memory_service, "get_database_path", return_value=db_path),
+                    patch.object(routes, "settings", cloud_settings),
+                    patch.object(orchestrator, "settings", cloud_settings),
+                    patch.object(wake_word_service, "settings", cloud_settings),
+                    patch.object(stt_service, "settings", cloud_settings),
+                    patch.object(tts_service, "settings", cloud_settings),
+                    patch(
+                        "backend.core.orchestrator.generate_reply_with_memory",
+                        return_value={
+                            "reply": "నమస్తే! నేను ChatMover.",
+                            "language": "te",
+                            "mood": "happy",
+                            "action": "nod",
+                            "memory_updates": [],
+                            "llm_ms": 8.0,
+                        },
+                    ),
+                    patch("backend.services.tts_service._synthesize_bytes_mp3", side_effect=fake_cloud_mp3),
+                    patch(
+                        "backend.services.stt_service._transcribe_audio_bytes_sync",
+                        return_value="no",
+                    ),
+                ):
+                    orchestrator._memory_loaded = False
+                    orchestrator._conversation_history.clear()
+                    orchestrator._chat_tts_task = None
+                    await orchestrator.initialize_memory()
+
+                    status = routes.robot_status(after_id=0)
+                    self.assertTrue(status.cloud_mode)
+                    self.assertFalse(status.wake_word_available)
+
+                    # Chat in cloud mode persists synchronously without starting pygame TTS tasks.
+                    chat_resp = await routes.chat(routes.ChatRequest(message="Hi ChatMover", speak=True))
+                    self.assertEqual(chat_resp.reply, "నమస్తే! నేను ChatMover.")
+                    self.assertIsNone(orchestrator._chat_tts_task)
+                    self.assertEqual(len(orchestrator._pending_db_tasks), 0)
+
+                    history = await routes.history_list(limit=10)
+                    self.assertEqual(len(history["messages"]), 2)
+
+                    # /tts streams MP3 bytes directly for browser playback.
+                    tts_resp = await routes.synthesize_tts(
+                        routes.TTSRequest(text=chat_resp.reply, language=chat_resp.language)
+                    )
+                    self.assertEqual(tts_resp.media_type, "audio/mpeg")
+                    self.assertEqual(tts_resp.headers.get("X-TTS-Voice"), "te-IN-ShrutiNeural")
+                    self.assertIn(b"ID3-MP3:te-IN-ShrutiNeural", tts_resp.body)
+
+                    # /stt transcribes uploaded browser audio and detects stop command.
+                    encoded = base64.b64encode(b"RIFFfakeaudio").decode("ascii")
+                    stt_resp = await routes.transcribe_browser_audio(
+                        routes.STTRequest(audio_base64=encoded, mime_type="audio/webm")
+                    )
+                    self.assertTrue(stt_resp["success"])
+                    self.assertEqual(stt_resp["transcription"], "no")
+                    self.assertTrue(stt_resp["is_stop_command"])
+
+                    with self.assertRaises(HTTPException) as bad_b64:
+                        await routes.transcribe_browser_audio(
+                            routes.STTRequest(audio_base64="not-valid-base64!!!", mime_type="audio/webm")
+                        )
+                    self.assertEqual(bad_b64.exception.status_code, 400)
+
+            asyncio.run(run_flow())
 
 
 if __name__ == "__main__":

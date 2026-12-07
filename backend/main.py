@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -24,9 +25,10 @@ FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize SQLite memory and start offline wake-word standby on boot."""
+    """Initialize SQLite memory and start offline wake-word standby on local boot."""
     await initialize_memory()
-    await start_wake_word_listener()
+    if not settings.cloud_mode:
+        await start_wake_word_listener()
     try:
         yield
     finally:
@@ -35,9 +37,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title=settings.app_name,
-    description="ChatMover — Your Personal AI Companion (Wi-Fi AI robot backend).",
+    description="ChatMover — Your Personal AI Companion (Web & Wi-Fi AI backend).",
     version="0.2.0",
     lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 app.include_router(api_router)
