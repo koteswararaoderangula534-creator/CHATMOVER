@@ -16,14 +16,23 @@ firmware/mini_ai_companion/config.h
 *.map
 build/
 
-# Logs, local databases, offline models & temporary audio files
+# Logs, local SQLite databases & temporary audio files
 logs/
-data/
-models/
+data/*
+!data/.gitkeep
 *.log
 *.wav
 *.mp3
 *.db
+*.db-wal
+*.db-shm
+*.bak
+
+# Keep offline Vosk wake-word model tracked; ignore extra archives or unverified downloads
+models/*
+!models/vosk-model-small-en-us-0.15/
+*.zip
+*.tar.gz
 
 # OS & Editor files
 .DS_Store
