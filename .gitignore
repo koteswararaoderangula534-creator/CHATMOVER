@@ -1,0 +1,31 @@
+# Environment variables & secrets (NEVER commit real API keys)
+.env
+
+# Python virtual environments & cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# ESP32 / Arduino IDE private config & build outputs
+firmware/mini_ai_companion/config.h
+*.bin
+*.elf
+*.map
+build/
+
+# Logs, local databases, offline models & temporary audio files
+logs/
+data/
+models/
+*.log
+*.wav
+*.mp3
+*.db
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/

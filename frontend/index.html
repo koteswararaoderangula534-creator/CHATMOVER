@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChatMover — Your Personal AI Companion</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Noto+Sans+Telugu:wght@400;500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1>ChatMover</h1>
+          <p class="subtitle">Your Personal AI Companion · Multilingual Voice &amp; Text</p>
+        </div>
+      </div>
+
+      <div class="topbar-badges">
+        <span id="connection-badge" class="pill pill-muted">Checking server...</span>
+        <span id="wake-word-badge" class="pill pill-muted">Wake Word: Checking...</span>
+        <span id="status-badge" class="pill pill-state" data-state="idle">Idle</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- Left Panel: Animated Robot Face & Hands-Free Voice Controls -->
+      <section class="card robot-stage" aria-label="Robot Face and Voice Controls">
+        <div class="robot-wrapper">
+          <div class="pulse-ring" aria-hidden="true"></div>
+          <div id="robot-head" class="robot-head mood-neutral" data-state="idle">
+            <div class="antenna" aria-hidden="true">
+              <span class="antenna-tip"></span>
+            </div>
+
+            <div class="visor">
+              <div class="eyes">
+                <div class="eye eye-left">
+                  <div class="eyelid"></div>
+                  <div class="pupil">
+                    <span class="glint"></span>
+                  </div>
+                </div>
+                <div class="eye eye-right">
+                  <div class="eyelid"></div>
+                  <div class="pupil">
+                    <span class="glint"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="mouth" aria-hidden="true">
+                <span class="voice-bar"></span>
+                <span class="voice-bar"></span>
+                <span class="voice-bar"></span>
+                <span class="voice-bar"></span>
+                <span class="voice-bar"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <p id="status-description" class="status-description">
+          Say "ChatMover" to wake me up, or press Start Conversation below.
+        </p>
+
+        <div class="telemetry-row">
+          <span class="telemetry-chip">Mood: <strong id="mood-label">neutral</strong></span>
+          <span class="telemetry-chip">Action: <strong id="action-label">none</strong></span>
+        </div>
+
+        <div class="voice-controls">
+          <button
+            id="start-voice-btn"
+            class="voice-btn voice-btn-start"
+            type="button"
+            aria-label="Start continuous voice conversation"
+          >
+            <span class="btn-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+                <path d="M5 10a7 7 0 0 0 14 0"></path>
+                <line x1="12" y1="17" x2="12" y2="22"></line>
+                <line x1="8" y1="22" x2="16" y2="22"></line>
+              </svg>
+            </span>
+            <span>Start Conversation</span>
+          </button>
+
+          <button
+            id="stop-voice-btn"
+            class="voice-btn voice-btn-stop"
+            type="button"
+            aria-label="Stop continuous voice conversation or speech playback"
+            disabled
+          >
+            <span class="btn-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+              </svg>
+            </span>
+            <span id="stop-voice-label">Stop Conversation</span>
+          </button>
+
+          <button
+            id="wake-toggle-btn"
+            class="voice-btn voice-btn-secondary"
+            type="button"
+            aria-label="Toggle offline wake-word monitoring"
+          >
+            <span id="wake-toggle-label">Pause Wake Word</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Right Panel: Conversation Log & Text Input -->
+      <section class="card chat-panel" aria-label="Conversation">
+        <div class="chat-header">
+          <div>
+            <h2>Conversation</h2>
+            <span class="memory-hint">Long-term SQLite + FTS5 memory · Context-aware</span>
+          </div>
+          <div class="chat-header-actions">
+            <label class="auto-speak-toggle" title="Automatically speak web chat replies aloud">
+              <input id="auto-speak-toggle" type="checkbox" checked />
+              <span>Auto-Speak</span>
+            </label>
+            <button id="toggle-memory-btn" class="header-action-btn" type="button">Memory &amp; Search</button>
+            <button id="clear-history-btn" class="clear-btn" type="button">Clear Memory</button>
+          </div>
+        </div>
+
+        <div id="memory-drawer" class="memory-drawer" hidden>
+          <form id="memory-search-form" class="memory-search-form" autocomplete="off">
+            <input
+              id="memory-search-input"
+              type="text"
+              placeholder="Search past conversations in any language..."
+              aria-label="Search conversation archive"
+            />
+            <button type="submit">Search</button>
+          </form>
+          <div id="memory-drawer-results" class="memory-drawer-results"></div>
+        </div>
+
+        <div id="chat-messages" class="chat-messages" aria-live="polite">
+          <div class="message message-bot">
+            <div class="message-meta">
+              <span class="sender">ChatMover</span>
+              <span class="tag">happy</span>
+            </div>
+            <p class="message-text">
+              Hi friend! I'm ChatMover, your personal AI companion. Say "ChatMover" to start talking hands-free in any supported language (Telugu, English, Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, and more), or type below. Say "No" to end a voice conversation when you're done.
+            </p>
+          </div>
+        </div>
+
+        <div class="quick-prompts" aria-label="Sample prompts">
+          <button
+            class="prompt-chip"
+            type="button"
+            data-prompt="Explain what a neural network is in simple steps."
+          >
+            Explain neural networks
+          </button>
+          <button
+            class="prompt-chip"
+            type="button"
+            data-prompt="హాయ్ ఫ్రెండ్, ఈరోజు ఎలా ఉన్నావు?"
+          >
+            హాయ్ ఫ్రెండ్ (తెలుగు)
+          </button>
+          <button
+            class="prompt-chip"
+            type="button"
+            data-prompt="Python లో loops అంటే ఏంటి simple example తో చెప్పు."
+          >
+            Python loops (Tenglish)
+          </button>
+        </div>
+
+        <form id="chat-form" class="chat-form" autocomplete="off">
+          <input
+            id="chat-input"
+            type="text"
+            placeholder="Type in any language (English, తెలుగు, हिन्दी, தமிழ், Tenglish, Hinglish...)"
+            aria-label="Message input"
+          />
+          <button id="send-button" type="submit">Send</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

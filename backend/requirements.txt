@@ -1,0 +1,16 @@
+# Stage 1: Core backend framework & environment configuration
+fastapi>=0.115.0
+uvicorn>=0.32.0
+python-dotenv>=1.0.1
+
+# Stage 2: Online AI (Google Gemini API)
+google-genai
+
+# Stage 3: Voice (STT, TTS, audio playback & offline wake word)
+sounddevice
+edge-tts
+pygame-ce
+vosk
+
+# Later stages will add:
+# - Stage 4: websockets support (uvicorn[standard])
