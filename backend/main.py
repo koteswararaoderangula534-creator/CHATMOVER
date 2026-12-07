@@ -6,7 +6,7 @@ from typing import AsyncIterator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.api.routes import router as api_router
@@ -26,7 +26,10 @@ FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend"
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Initialize SQLite memory and start offline wake-word standby on local boot."""
-    await initialize_memory()
+    try:
+        await initialize_memory()
+    except Exception as exc:
+        logger.error("Memory initialization failed during startup (%s: %s)", type(exc).__name__, exc)
     if not settings.cloud_mode:
         await start_wake_word_listener()
     try:
@@ -57,9 +60,15 @@ if FRONTEND_DIR.is_dir():
 
 
 @app.get("/", include_in_schema=False)
-def serve_frontend() -> FileResponse:
+def serve_frontend():
     """Serve the ChatMover web interface at http://127.0.0.1:8000/."""
-    return FileResponse(FRONTEND_DIR / "index.html")
+    index_file = FRONTEND_DIR / "index.html"
+    if not index_file.is_file():
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Frontend entry file is missing from deployment bundle."},
+        )
+    return FileResponse(index_file)
 
 
 logger.info("Initialized %s in %s mode", settings.app_name, settings.app_env)

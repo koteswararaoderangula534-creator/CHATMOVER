@@ -253,7 +253,7 @@ def init_db(db_path: Path | None = None) -> bool:
             except sqlite3.Error as inner_exc:
                 logger.error("Database recovery failed (%s)", type(inner_exc).__name__)
                 return False
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, OSError) as exc:
             logger.error("Failed to initialize SQLite database (%s)", type(exc).__name__)
             return False
 

@@ -33,7 +33,7 @@ class Settings:
     app_name: str = os.getenv("APP_NAME", "ChatMover")
     app_env: str = os.getenv("APP_ENV", "production" if _IS_VERCEL else "development")
     host: str = os.getenv("HOST", "0.0.0.0")
-    port: int = int(os.getenv("PORT", "8000"))
+    port: int = int(os.getenv("PORT") or "8000")
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
     is_vercel: bool = _IS_VERCEL
     cloud_mode: bool = _CLOUD_MODE
